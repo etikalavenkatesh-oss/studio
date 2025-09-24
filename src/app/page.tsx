@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { AnimatePresence, motion } from "framer-motion";
+import { PDFDocument } from 'pdf-lib';
 
 type AppFile = {
   id: string;
@@ -36,7 +37,7 @@ export default function FileFusionPage() {
   const [files, setFiles] = useState<AppFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
-  const [isMergeComplete, setIsMergeComplete] = useState(false);
+  const [mergedFileUrl, setMergedFileUrl] = useState<string | null>(null);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiSuggestion, setAiSuggestion] = useState<SuggestFileReorderingOutput | null>(null);
   const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
@@ -47,11 +48,11 @@ export default function FileFusionPage() {
   const handleFiles = useCallback((incomingFiles: FileList) => {
     const newFiles: AppFile[] = Array.from(incomingFiles)
       .filter((file) => {
-        const validTypes = ["application/pdf", "image/jpeg", "image/png", "image/gif"];
+        const validTypes = ["application/pdf", "image/jpeg", "image/png"];
         if (!validTypes.includes(file.type)) {
           toast({
             title: "Invalid File Type",
-            description: `${file.name} is not a supported file type.`,
+            description: `${file.name} is not a supported file type. Only PDF, JPG, and PNG are allowed.`,
             variant: "destructive",
           });
           return false;
@@ -66,7 +67,7 @@ export default function FileFusionPage() {
         }
         return true;
       })
-      .map((file) => ({ id: `${file.name}-${file.lastModified}`, file }));
+      .map((file) => ({ id: `${file.name}-${file.lastModified}-${Math.random()}`, file }));
 
     if (newFiles.length > 0) {
       setFiles((prevFiles) => [...prevFiles, ...newFiles]);
@@ -106,10 +107,10 @@ export default function FileFusionPage() {
 
   const clearAllFiles = () => {
     setFiles([]);
-    setIsMergeComplete(false);
+    setMergedFileUrl(null);
   };
 
-  const handleMerge = () => {
+  const handleMerge = async () => {
     if (files.length === 0) {
       toast({
         title: "No Files",
@@ -119,10 +120,52 @@ export default function FileFusionPage() {
       return;
     }
     setIsMerging(true);
-    setTimeout(() => {
-      setIsMerging(false);
-      setIsMergeComplete(true);
-    }, 2000);
+    setMergedFileUrl(null);
+
+    try {
+        const mergedPdf = await PDFDocument.create();
+
+        for (const appFile of files) {
+            const fileBytes = await appFile.file.arrayBuffer();
+            if (appFile.file.type === 'application/pdf') {
+                const pdf = await PDFDocument.load(fileBytes);
+                const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
+                copiedPages.forEach((page) => mergedPdf.addPage(page));
+            } else if (appFile.file.type.startsWith('image/')) {
+                const image = await (appFile.file.type === 'image/png' ? mergedPdf.embedPng(fileBytes) : mergedPdf.embedJpg(fileBytes));
+                const page = mergedPdf.addPage();
+                const { width, height } = image.scale(1);
+                const pageWidth = page.getWidth();
+                const pageHeight = page.getHeight();
+
+                const scale = Math.min(pageWidth / width, pageHeight / height);
+                const newWidth = width * scale;
+                const newHeight = height * scale;
+
+                page.drawImage(image, {
+                    x: (pageWidth - newWidth) / 2,
+                    y: (pageHeight - newHeight) / 2,
+                    width: newWidth,
+                    height: newHeight,
+                });
+            }
+        }
+
+        const mergedPdfBytes = await mergedPdf.save();
+        const blob = new Blob([mergedPdfBytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        setMergedFileUrl(url);
+
+    } catch (error) {
+        console.error("Error merging files:", error);
+        toast({
+            title: "Merge Error",
+            description: "An unexpected error occurred while merging the files. Please try again.",
+            variant: "destructive",
+        });
+    } finally {
+        setIsMerging(false);
+    }
   };
 
   const handleSuggestOrder = async () => {
@@ -178,6 +221,8 @@ export default function FileFusionPage() {
     return fileIcons[fileType as keyof typeof fileIcons] || <FileIcon className="size-6 text-primary" />;
   }
 
+  const isMergeComplete = !!mergedFileUrl;
+
   return (
     <div className="min-h-screen w-full bg-gradient-to-br from-[#667eea] to-[#764ba2] p-4 sm:p-6 lg:p-8 flex flex-col items-center justify-center font-body">
       <main className="w-full max-w-4xl">
@@ -213,9 +258,11 @@ export default function FileFusionPage() {
                   <h2 className="text-2xl font-bold mt-6">Your Files Have Been Merged!</h2>
                   <p className="text-muted-foreground mt-2">Download your merged document now.</p>
                   <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-4">
-                     <Button size="lg" className="bg-green-500 hover:bg-green-600 text-white" onClick={() => toast({ title: "Demo Action", description: "This would download your file." })}>
-                        <Download className="mr-2" />
-                        Download Merged File
+                     <Button size="lg" className="bg-green-500 hover:bg-green-600 text-white" asChild>
+                        <a href={mergedFileUrl!} download={`merged-file-${Date.now()}.pdf`}>
+                            <Download className="mr-2" />
+                            Download Merged File
+                        </a>
                     </Button>
                     <Button size="lg" variant="outline" onClick={clearAllFiles}>
                         Start Over
@@ -238,12 +285,12 @@ export default function FileFusionPage() {
                     <CloudUpload className={cn("size-12 mb-4 transition-colors", isDragging ? 'text-primary' : 'text-muted-foreground')} />
                     <h2 className="text-xl font-semibold">Drag & Drop Files Here</h2>
                     <p className="text-muted-foreground mt-1">or click to browse</p>
-                    <p className="text-xs text-muted-foreground mt-4">Supported formats: PDF, JPG, PNG, GIF</p>
+                    <p className="text-xs text-muted-foreground mt-4">Supported formats: PDF, JPG, PNG</p>
                     <input
                       ref={fileInputRef}
                       type="file"
                       multiple
-                      accept=".pdf,.jpg,.jpeg,.png,.gif"
+                      accept=".pdf,.jpg,.jpeg,.png"
                       className="hidden"
                       onChange={(e) => e.target.files && handleFiles(e.target.files)}
                     />
